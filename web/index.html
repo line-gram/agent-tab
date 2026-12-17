@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Tab — give your AI agent a tab, not your keys</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: ui-sans-serif, system-ui, sans-serif; background:#0b1020; color:#e8ecf8; }
+  main { max-width: 880px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 34px; margin: 0 0 6px; }
+  .tag { color:#9fb0d8; margin: 0 0 24px; font-size: 17px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit,minmax(180px,1fr)); gap:14px; margin:20px 0; }
+  .card { background:#141b33; border:1px solid #26325c; border-radius:14px; padding:16px; }
+  .card .k { color:#8fa3d4; font-size:12px; text-transform:uppercase; letter-spacing:.08em; }
+  .card .v { font-size:24px; font-weight:700; margin-top:6px; }
+  .card .s { color:#9fb0d8; font-size:13px; margin-top:4px; word-break:break-all; }
+  .bar { height:10px; background:#26325c; border-radius:6px; overflow:hidden; margin-top:10px; }
+  .bar > div { height:100%; background:linear-gradient(90deg,#22d3ee,#a78bfa); }
+  table { width:100%; border-collapse:collapse; margin:10px 0 24px; font-size:14px; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid #26325c; word-break:break-all; }
+  th { color:#8fa3d4; font-weight:600; }
+  code { background:#1b2447; padding:2px 6px; border-radius:6px; font-size:13px; }
+  .pill { display:inline-block; padding:3px 12px; border-radius:999px; font-size:13px; font-weight:700; }
+  .active { background:#0e3b2e; color:#34d399; } .paused { background:#4a1620; color:#fb7185; }
+  .note { color:#8fa3d4; font-size:13px; }
+  a { color:#7dd3fc; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Agent Tab</h1>
+  <p class="tag">Give your AI agent a tab, not your keys. A Gno.land realm that lets an
+  AI agent spend ugnot inside on-chain rules: payee whitelist, per-transaction limit,
+  daily cap, per-payee sub-limits, and an owner kill switch.</p>
+  <p><span id="status" class="pill active">…</span> <span class="note" id="source"></span></p>
+
+  <div class="grid">
+    <div class="card"><div class="k">Spent today</div><div class="v" id="spent">–</div>
+      <div class="bar"><div id="spentBar" style="width:0%"></div></div>
+      <div class="s" id="spentSub"></div></div>
+    <div class="card"><div class="k">Daily limit</div><div class="v" id="daily">–</div><div class="s">GNOT / UTC day</div></div>
+    <div class="card"><div class="k">Per-transaction</div><div class="v" id="perTx">–</div><div class="s">GNOT max per payment</div></div>
+    <div class="card"><div class="k">Payments</div><div class="v" id="count">–</div><div class="s" id="totalPaid"></div></div>
+  </div>
+
+  <p class="note">Owner <code id="owner">–</code><br>Agent <code id="agent">–</code><br>
+  Realm <code id="realm">not deployed yet</code></p>
+
+  <h2>Whitelisted payees</h2>
+  <table><thead><tr><th>Payee</th><th>Daily cap (GNOT)</th><th>Spent today (GNOT)</th></tr></thead>
+  <tbody id="payees"></tbody></table>
+
+  <h2>Recent payments</h2>
+  <table><thead><tr><th>Time</th><th>To</th><th>Amount (GNOT)</th><th>Memo</th></tr></thead>
+  <tbody id="payments"></tbody></table>
+
+  <p class="note">Every payment is checked on-chain before any coin moves. If the agent
+  key leaks, the worst case is bounded by the daily cap and the whitelist until the
+  owner pauses or rotates the key. Owner withdrawals ignore agent limits.</p>
+</main>
+<script>
+// ===== 配置：部署后填入真实 realm 路径即可读链上状态 =====
+// TODO(deploy): REALM_PATH = "gno.land/r/<deployer-g1-address>/agenttab"
+const REALM_PATH = "gno.land/r/g108dlflyehgntu895lm3fwdlpeqa23dqujjxdme/agenttab";
+const RPC = "https://rpc.onyx.testnets.gno.land:443";
+
+// 本地 mock（未部署时展示，数字为示例，非链上数据）
+const MOCK = {
+  paused:false, spentToday:3.2, dailyLimit:10, perTxLimit:1, payCount:4, totalPaid:12.7,
+  owner:"g1…owner (mock)", agent:"g1…agent (mock)",
+  payees:[{addr:"g1…api-vendor (mock)", cap:8, spent:3.2},{addr:"g1…data-feed (mock)", cap:0, spent:0}],
+  payments:[{at:Date.now()/1000-3600, to:"g1…api-vendor (mock)", amount:0.8, memo:"api-credits"}]
+};
+
+function fmt(n){ return Number(n).toLocaleString(undefined,{maximumFractionDigits:6}); }
+function render(d, sourceLabel){
+  const st=document.getElementById("status");
+  st.textContent = d.paused ? "PAUSED" : "Active";
+  st.className = "pill " + (d.paused ? "paused" : "active");
+  document.getElementById("source").textContent = sourceLabel;
+  document.getElementById("spent").textContent = fmt(d.spentToday)+" GNOT";
+  document.getElementById("spentBar").style.width =
+    Math.min(100, d.dailyLimit? d.spentToday/d.dailyLimit*100 : 0)+"%";
+  document.getElementById("spentSub").textContent =
+    fmt(Math.max(0,d.dailyLimit-d.spentToday))+" GNOT remaining today";
+  document.getElementById("daily").textContent = fmt(d.dailyLimit);
+  document.getElementById("perTx").textContent = fmt(d.perTxLimit);
+  document.getElementById("count").textContent = d.payCount;
+  document.getElementById("totalPaid").textContent = fmt(d.totalPaid)+" GNOT total paid";
+  document.getElementById("owner").textContent = d.owner;
+  document.getElementById("agent").textContent = d.agent || "not set";
+  document.getElementById("realm").textContent = REALM_PATH || "not deployed yet";
+  document.getElementById("payees").innerHTML = d.payees.map(p =>
+    `<tr><td><code>${p.addr}</code></td><td>${p.cap?fmt(p.cap):"—"}</td><td>${fmt(p.spent)}</td></tr>`).join("")
+    || `<tr><td colspan="3">None yet — the agent cannot pay anyone.</td></tr>`;
+  document.getElementById("payments").innerHTML = d.payments.map(p =>
+    `<tr><td>${new Date(p.at*1000).toLocaleString()}</td><td><code>${p.to}</code></td><td>${fmt(p.amount)}</td><td>${p.memo}</td></tr>`).join("")
+    || `<tr><td colspan="4">No payments yet.</td></tr>`;
+}
+
+// 读链上 Render() Markdown 并解析关键行（ABCI query vm/qrender）。
+// TODO(deploy): 部署后实测该 RPC 请求形状与返回编码，再校准解析。
+async function loadChain(){
+  const data = btoa(REALM_PATH + ":");
+  const res = await fetch(RPC, {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({jsonrpc:"2.0", id:1, method:"abci_query",
+      params:{path:"vm/qrender", data}})});
+  const j = await res.json();
+  const raw = atob(j.result.response.ResponseBase.Data || "");
+  // 解析 Render 输出（格式见 agenttab.gno Render）
+  const num = (re) => { const m = raw.match(re); return m ? parseFloat(m[1]) : 0; };
+  const addr = (re) => { const m = raw.match(re); return m ? m[1] : ""; };
+  render({
+    paused: raw.includes("PAUSED"),
+    spentToday: num(/spent today ([\d.]+)/),
+    dailyLimit: num(/Daily limit: ([\d.]+)/),
+    perTxLimit: num(/Per-transaction limit: ([\d.]+)/),
+    payCount: num(/in (\d+) payments/),
+    totalPaid: num(/total paid: ([\d.]+)/),
+    owner: addr(/Owner: `(g1[^`]+)`/),
+    agent: addr(/Agent: `(g1[^`]+)`/),
+    payees: [], payments: [] // TODO(deploy): 解析表格行
+  }, "live from Onyx testnet");
+}
+
+if (REALM_PATH) { loadChain().catch(()=>render(MOCK,"RPC unreachable — showing mock")); }
+else { render(MOCK, "mock preview — realm not deployed yet"); }
+</script>
+</body>
+</html>
